@@ -155,14 +155,26 @@ async function ensureMonedasObligatoriasEnSaldoEsperado(
   );
 
   const faltantes = MONEDAS_APERTURA_OBLIGATORIAS.filter((codigo) => !codigosActuales.has(codigo));
-  if (faltantes.length === 0) {
+  // En aperturas por etapas, una divisa activada después de iniciar la apertura
+  // debe poder contarse como pendiente; si no está en saldo_esperado, nunca se
+  // habilita para operar (assertCurrencyCounted / staged_opening_cash_guard).
+  const porEtapas = saldoEsperado.some((item) => item?.apertura_por_etapas);
+  const idsActuales = new Set(saldoEsperado.map((item) => item?.moneda_id).filter(Boolean));
+  const nuevas = monedas.filter((moneda) =>
+    faltantes.includes(moneda.codigo.toUpperCase() as (typeof MONEDAS_APERTURA_OBLIGATORIAS)[number]) ||
+    (porEtapas && !idsActuales.has(moneda.id) && !codigosActuales.has(moneda.codigo.toUpperCase()))
+  );
+  if (nuevas.length === 0) {
     return { saldoEsperado, monedasAgregadas: [] as string[] };
   }
 
   const adicionales = await Promise.all(
-    monedas
-      .filter((moneda) => faltantes.includes(moneda.codigo.toUpperCase() as (typeof MONEDAS_APERTURA_OBLIGATORIAS)[number]))
-      .map((moneda) => buildSaldoEsperadoMoneda(moneda, puntoAtencionId))
+    nuevas.map(async (moneda) => {
+      const item = await buildSaldoEsperadoMoneda(moneda, puntoAtencionId);
+      return porEtapas
+        ? { ...item, apertura_por_etapas: true, obligatoria_inicio: ["USD", "EUR"].includes(item.codigo) }
+        : item;
+    })
   );
 
   return {
