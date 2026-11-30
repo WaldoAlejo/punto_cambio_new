@@ -49,6 +49,40 @@ function isRecord(value: unknown): value is JsonRecord {
   return typeof value === "object" && value !== null;
 }
 
+/** Separa valores JSON de nivel superior concatenados ("{..}{..}" o "[..]{..}"). */
+export function splitConcatenatedJson(raw: string): unknown[] {
+  const result: unknown[] = [];
+  let depth = 0;
+  let start = -1;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i++) {
+    const ch = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[") {
+      if (depth === 0) start = i;
+      depth++;
+    } else if ((ch === "}" || ch === "]") && depth > 0) {
+      depth--;
+      if (depth === 0 && start !== -1) {
+        try {
+          result.push(JSON.parse(raw.slice(start, i + 1)));
+        } catch {
+          /* fragmento inválido: se ignora */
+        }
+        start = -1;
+      }
+    }
+  }
+  return result;
+}
+
 function getSaldoServientregaEfectivo(
   saldo:
     | {
@@ -872,6 +906,16 @@ router.post("/generar-guia",
             processed = { ...(tarifaArr?.[0] || {}), ...fetchObj };
           } catch {
             processed = raw;
+          }
+        }
+        // Varios objetos concatenados: {"proceso":"Trayecto No Valido"}{"proceso":"Guia_Generada_Correctamente","guia":...}
+        if (typeof processed === "string") {
+          const partes = splitConcatenatedJson(raw);
+          if (partes.length > 1) {
+            const objetos = partes.filter(isRecord);
+            const conGuia = objetos.find((o) => o.guia || (isRecord(o.fetch) && o.fetch.guia));
+            processed = conGuia ?? Object.assign({}, ...objetos);
+            logger.warn("Servientrega devolvió respuestas concatenadas", { partes: partes.length, conGuia: !!conGuia });
           }
         }
       }

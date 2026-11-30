@@ -227,8 +227,13 @@ export class ServientregaAPIService {
     timeoutMs = 20000
   ): Promise<ServientregaAPIResponse> {
     const url = this.apiUrl || MAIN_URL;
-    const full = { tipo: "GeneracionGuia", ...payload, ...this.credentials };
-    
+    // El WS de Servientrega trata ";" como separador: un ";" en direcciones u
+    // otros textos provoca "Trayecto No Valido" y respuestas concatenadas.
+    const limpio = Object.fromEntries(
+      Object.entries(payload).map(([k, v]) => [k, typeof v === "string" ? v.replace(/;/g, ",") : v])
+    );
+    const full = { tipo: "GeneracionGuia", ...limpio, ...this.credentials };
+
     // 🚨 LOG DE CONSOLA CRÍTICO: Payload exacto enviado a Servientrega
     console.log("🔥🔥🔥 SERVIENTREGA API SERVICE - generarGuia 🔥🔥🔥");
     console.log("URL:", url);
