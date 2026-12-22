@@ -715,14 +715,16 @@ router.post(
         const nuevoSaldoCaja = saldoGeneralAnterior + deltaCaja;
         const nuevoSaldoBancos = saldoBancosAnterior + deltaBancos;
 
-        if (nuevoSaldoCaja < -0.01) {
+        // Solo bloquear lo que SACA dinero: un INGRESO nunca empeora el saldo,
+        // aunque la caja ya esté en negativo por un descuadre previo.
+        if (deltaCaja < 0 && nuevoSaldoCaja < -0.01) {
           throw new Error(
             `Saldo insuficiente en CAJA. Saldo actual: $${saldoGeneralAnterior.toFixed(
               2
             )}, requerido: $${Math.abs(deltaCaja).toFixed(2)}`
           );
         }
-        if (nuevoSaldoBancos < -0.01) {
+        if (deltaBancos < 0 && nuevoSaldoBancos < -0.01) {
           throw new Error(
             `Saldo insuficiente en BANCOS. Saldo actual: $${saldoBancosAnterior.toFixed(
               2
