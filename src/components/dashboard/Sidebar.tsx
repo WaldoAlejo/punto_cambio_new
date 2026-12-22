@@ -140,6 +140,12 @@ const Sidebar = ({
       color: "text-purple-600",
       roles: ["ADMINISTRATIVO"],
     },
+    {
+      id: "servientrega-control",
+      label: "Control de guías Servientrega",
+      color: "text-purple-700",
+      roles: ["ADMINISTRATIVO"],
+    },
   ];
 
   const adminMenuGroups = [
@@ -151,6 +157,7 @@ const Sidebar = ({
         { id: "reporte-asignaciones", label: "Reporte de Asignaciones", color: "text-indigo-600" },
         { id: "reportes-historicos", label: "Reportes Históricos", color: "text-orange-600" },
         { id: "servientrega-informes", label: "Informes Servientrega", color: "text-purple-600" },
+        { id: "servientrega-control", label: "Control de guías Servientrega", color: "text-purple-700" },
         { id: "reporte-inconsistencias", label: "Inconsistencias", color: "text-red-600" },
       ],
     },

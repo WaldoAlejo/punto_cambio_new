@@ -221,7 +221,10 @@ async function responderSolicitud(
     // 2. 🔒 Transacción atómica: anular guía + revertir saldos + aprobar solicitud
     const resultado = await prisma.$transaction(
       async (tx) => {
-        const r = await dbService.anularGuiaConReversion(guia.numero_guia, tx);
+        const r = await dbService.anularGuiaConReversion(guia.numero_guia, tx, {
+          nombre: usuario?.nombre,
+          origen: "solicitud aprobada",
+        });
         await tx.servientregaSolicitudAnulacion.update({
           where: { id: solicitudId },
           data: {

@@ -99,6 +99,37 @@ export async function testServientregaAnulacion({ prisma, pool, check, usd, user
       await assert.rejects(() => db.crearSolicitudAnulacion(data), (e) => e.status === 409);
       assert.equal(await prisma.servientregaSolicitudAnulacion.count({ where: { numero_guia: guia } }), 1);
     });
+    await check('Servientrega: control por guía muestra quién anuló, montos y cuadre', async () => {
+      const { obtenerControlGuias } = await import('../../server/services/servientregaControlService.ts');
+      const p = await setup('control guias');
+      const activa = await generar(p, 7.25, { billetes: 7.25 });
+      const anulada = await generar(p, 9.4, { billetes: 9.4 });
+      const franquicia = await generar(p, 6, { concesion: true });
+      const g = await prisma.servientregaGuia.findUniqueOrThrow({ where: { numero_guia: anulada } });
+      await prisma.servientregaSolicitudAnulacion.create({ data: { guia_id: g.id, numero_guia: anulada, motivo_anulacion: 'Datos del destinatario errados',
+        solicitado_por: 'op', solicitado_por_nombre: 'Operador ficticio', estado: 'APROBADA', respondido_por: 'adm', respondido_por_nombre: 'Admin ficticio', fecha_respuesta: new Date() } });
+      await db.anularGuiaConReversion(anulada, undefined, { nombre: 'Admin ficticio', origen: 'solicitud aprobada' });
+      await db.anularGuiaConReversion(franquicia, undefined, { nombre: 'Admin ficticio', origen: 'anulación directa' });
+      const firmadas = await prisma.servicioExternoMovimiento.count({ where: { numero_referencia: anulada, descripcion: { endsWith: '— anulada por Admin ficticio (solicitud aprobada)' } } });
+      assert.equal(firmadas, 1, 'la reversión debe registrar quién anuló');
+
+      const r = await obtenerControlGuias(prisma, { punto_id: p.id, inicio: new Date(Date.now() - 3600_000), fin: new Date(Date.now() + 3600_000) });
+      const por = Object.fromEntries(r.guias.map((x) => [x.numero_guia, x]));
+      assert.equal(r.guias.length, 3);
+      assert.ok(r.guias.every((x) => x.problemas.length === 0), JSON.stringify(r.guias.map((x) => x.problemas)));
+      assert.equal(por[activa].cuadre.neto_punto, 7.25);
+      assert.equal(por[activa].anulacion, null);
+      const a = por[anulada].anulacion;
+      assert.equal(a.anulado_por, 'Admin ficticio'); assert.equal(a.origen, 'solicitud aprobada');
+      assert.equal(a.valor_anulado, 9.4); assert.equal(a.credito_devuelto, 9.4); assert.equal(a.revertido_caja, 9.4);
+      assert.equal(a.motivo, 'Datos del destinatario errados'); assert.equal(a.solicitudes.length, 1);
+      assert.ok(a.solicitudes[0].fecha_solicitud.endsWith('Z'));
+      assert.equal(por[anulada].cuadre.neto_punto, 0);
+      const f = por[franquicia].anulacion;
+      assert.equal(f.origen, 'anulación directa'); assert.equal(f.revertido_caja, 0); assert.equal(f.credito_devuelto, 6);
+      assert.equal(r.resumen.anuladas, 2); assert.equal(r.resumen.costo_activas, 7.25); assert.equal(r.resumen.credito_neto, 7.25);
+    });
+
     const leerConciliacion = async () => {
       const sqlFile = path.join(path.dirname(fileURLToPath(import.meta.url)), '../db/conciliacion-servientrega.sql');
       const lineas = (await fs.readFile(sqlFile, 'utf8')).split(/\r?\n/);

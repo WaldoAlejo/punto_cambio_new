@@ -1403,17 +1403,42 @@ router.post("/anular-guia",
         // + cerrar solicitudes pendientes de esa guía
         const resultado = await prisma.$transaction(
           async (tx) => {
-            const r = await dbService.anularGuiaConReversion(String(guia), tx);
-            await tx.servientregaSolicitudAnulacion.updateMany({
-              where: { numero_guia: String(guia), estado: { in: ["PENDIENTE", "PROCESANDO"] } },
-              data: {
-                estado: "APROBADA",
-                respondido_por: req.user?.id || "SYSTEM",
-                respondido_por_nombre: req.user?.nombre || "Sistema",
-                observaciones_respuesta: "Anulación directa por administrador",
-                fecha_respuesta: new Date(),
-              },
+            const r = await dbService.anularGuiaConReversion(String(guia), tx, {
+              nombre: req.user?.nombre,
+              origen: "anulación directa",
             });
+            const respuesta = {
+              estado: "APROBADA",
+              respondido_por: req.user?.id || "SYSTEM",
+              respondido_por_nombre: req.user?.nombre || "Sistema",
+              observaciones_respuesta: "Anulación directa por administrador",
+              fecha_respuesta: new Date(),
+            };
+            const cerradas = await tx.servientregaSolicitudAnulacion.updateMany({
+              where: { numero_guia: String(guia), estado: { in: ["PENDIENTE", "PROCESANDO"] } },
+              data: respuesta,
+            });
+            // 🧾 Sin solicitud abierta: dejar constancia de quién anuló, cuándo y por qué
+            if (cerradas.count === 0 && r.resultado !== "YA_ANULADA" && r.resultado !== "NO_ENCONTRADA") {
+              const guiaRow = await tx.servientregaGuia.findUnique({
+                where: { numero_guia: String(guia) },
+                select: { id: true },
+              });
+              if (guiaRow) {
+                await tx.servientregaSolicitudAnulacion.create({
+                  data: {
+                    guia_id: guiaRow.id,
+                    numero_guia: String(guia),
+                    motivo_anulacion:
+                      (typeof req.body?.motivo === "string" && req.body.motivo.trim()) ||
+                      "Anulación directa por administrador",
+                    solicitado_por: req.user?.id || "SYSTEM",
+                    solicitado_por_nombre: req.user?.nombre || "Sistema",
+                    ...respuesta,
+                  },
+                });
+              }
+            }
             return r;
           },
           { maxWait: 10000, timeout: 20000 }

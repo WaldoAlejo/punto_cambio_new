@@ -67,6 +67,9 @@ const SaldoServientregaAdmin = React.lazy(
 const ServientregaAnulaciones = React.lazy(
   () => import("../admin/ServientregaAnulaciones")
 );
+const ServientregaControlGuias = React.lazy(
+  () => import("../admin/ServientregaControlGuias")
+);
 const ServientregaInformes = React.lazy(
   () => import("../admin/ServientregaInformes")
 );
@@ -155,6 +158,7 @@ const VALID_VIEWS = new Set<string>([
   "servientrega-saldo",
   "servientrega-anulaciones",
   "servientrega-informes",
+  "servientrega-control",
   "contabilidad-divisas",
   "contabilidad-general",
   "contabilidad-por-punto",
@@ -478,6 +482,11 @@ const Dashboard = ({ user, selectedPoint, onLogout }: DashboardProps) => {
         return (
           <ServientregaAnulaciones user={user} selectedPoint={selectedPoint} />
         );
+
+      case "servientrega-control":
+        if (!isAdmin && !isAdministrativo)
+          return <Unauthorized onGoBack={() => setActiveView("dashboard")} />;
+        return <ServientregaControlGuias />;
 
       case "servientrega-informes":
         if (!isAdmin && !isAdministrativo)

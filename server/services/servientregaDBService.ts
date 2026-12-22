@@ -1530,7 +1530,15 @@ export class ServientregaDBService {
    * Idempotencia: bloquea la fila de la guía (SELECT ... FOR UPDATE). Si ya está ANULADA
    * o ya existe una reversión registrada, no vuelve a mover dinero.
    */
-  async anularGuiaConReversion(numeroGuia: string, tx?: Prisma.TransactionClient) {
+  async anularGuiaConReversion(
+    numeroGuia: string,
+    tx?: Prisma.TransactionClient,
+    actor?: { nombre?: string | null; origen?: string | null }
+  ) {
+    // Trazabilidad: quién anuló y por qué vía, visible en cada movimiento de la reversión
+    const firma = actor?.nombre
+      ? ` — anulada por ${actor.nombre}${actor.origen ? ` (${actor.origen})` : ""}`
+      : "";
     const execute = async (innerTx: Prisma.TransactionClient) => {
       const filas = await innerTx.$queryRaw<
         Array<{ id: string; estado: string; punto_atencion_id: string | null; costo_envio: Prisma.Decimal | null }>
@@ -1661,7 +1669,7 @@ export class ServientregaDBService {
             saldoNuevo: saldoCajaNuevo,
             tipoReferencia: TipoReferencia.SERVIENTREGA,
             referenciaId: numeroGuia,
-            descripcion: `Reversión (CAJA) guía Servientrega #${numeroGuia}`,
+            descripcion: `Reversión (CAJA) guía Servientrega #${numeroGuia}${firma}`,
             saldoBucket: "CAJA",
             usuarioId: systemUserId,
           },
@@ -1706,7 +1714,7 @@ export class ServientregaDBService {
             saldoNuevo: bancosAnterior - netoBancos,
             tipoReferencia: TipoReferencia.SERVIENTREGA,
             referenciaId: numeroGuia,
-            descripcion: `Reversión (BANCOS) guía Servientrega #${numeroGuia}`,
+            descripcion: `Reversión (BANCOS) guía Servientrega #${numeroGuia}${firma}`,
             saldoBucket: "BANCOS",
             usuarioId: systemUserId,
           },
@@ -1728,7 +1736,7 @@ export class ServientregaDBService {
             moneda_id: usdId,
             monto: new Prisma.Decimal(montoMov),
             numero_referencia: numeroGuia,
-            descripcion: `Reversión por cancelación de guía Servientrega #${numeroGuia}`,
+            descripcion: `Reversión por cancelación de guía Servientrega #${numeroGuia}${firma}`,
             usuario_id: systemUserId,
             billetes: new Prisma.Decimal(efectivoMov),
             monedas_fisicas: new Prisma.Decimal(0),

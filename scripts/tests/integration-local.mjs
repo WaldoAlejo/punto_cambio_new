@@ -75,6 +75,7 @@ try {
     await db.query(await fs.readFile(path.join(root, 'scripts/migrations/2026-09-14-staged-opening.sql'), 'utf8'));
     await db.query(await fs.readFile(path.join(root, 'scripts/migrations/2026-09-14-metal-purchases-checks.sql'), 'utf8'));
     await db.query(await fs.readFile(path.join(root, 'scripts/migrations/2026-10-01-metal-orders-checks.sql'), 'utf8'));
+    await db.query(await fs.readFile(path.join(root, 'scripts/migrations/2026-12-22-cierre-cuenta-como-conteo.sql'), 'utf8'));
   } finally { await db.end(); }
   for (const key of Object.keys(process.env)) delete process.env[key];
   Object.assign(process.env, cleanEnv);
@@ -229,6 +230,15 @@ try {
     assert.equal(result.status, 403, JSON.stringify(result));
     assert.equal(await prisma.cambioDivisa.count(), 0);
   });
+  // Regla 2026-12-22: una jornada de operador de un día anterior sin cierre bloquea la apertura de hoy
+  await check('Apertura bloqueada por cierre pendiente de un día anterior', async () => {
+    const result = await post('/apertura-caja/iniciar', { jornada_id: jornada.id });
+    assert.equal(result.status, 409, JSON.stringify(result));
+    assert.equal(result.body.code, 'CIERRE_PENDIENTE');
+    assert.equal(await prisma.aperturaCaja.count({ where: { jornada_id: jornada.id } }), 0);
+  });
+  // La jornada colgada del escenario de login no es parte del flujo de apertura
+  await prisma.jornada.updateMany({ where: { punto_atencion_id: point.id, fecha_inicio: { lt: dayStart }, estado: { in: ['ACTIVO', 'ALMUERZO'] } }, data: { estado: 'CANCELADO' } });
   let apertura;
   await check('Iniciar apertura', async () => {
     const result = await post('/apertura-caja/iniciar', { jornada_id: jornada.id });
@@ -300,6 +310,13 @@ try {
       assert.equal(Number(saldo.cantidad), expected); assert.equal(Number(saldo.bancos), 25);
     }
   });
+  const aperturaPrincipal = await prisma.puntoAtencion.create({ data: { nombre: 'MATRIZ APERTURAS', direccion: 'Ficticia',
+    ciudad: 'Quito', provincia: 'Pichincha', es_principal: true } });
+  const aperturaAdmin = await prisma.usuario.create({ data: { username: 'apertura_admin', nombre: 'Admin aperturas',
+    password: await bcrypt.hash('PruebaLocal_123!', 10), rol: 'ADMIN', punto_atencion_id: aperturaPrincipal.id } });
+  const aperturaAdminLogin = await post('/auth/login', { username: aperturaAdmin.username, password: 'PruebaLocal_123!' });
+  ok(aperturaAdminLogin);
+  const aperturaAdminToken = aperturaAdminLogin.body.token;
   // Independent points keep discrepancy scenarios separate from the exact-close baseline.
   for (const tipo of ['CERRADO', 'PARCIAL']) {
     const p = await prisma.puntoAtencion.create({ data: { nombre: `PRUEBA ${tipo}`, direccion: 'Ficticia', ciudad: 'Quito', provincia: 'Pichincha' } });
@@ -319,14 +336,20 @@ try {
       assert.equal((await post('/apertura-caja/confirmar', { apertura_id: aid })).status, 400);
       assert.notEqual((await prisma.aperturaCaja.findUnique({ where: { id: aid } })).estado, 'ABIERTA');
     });
-    await check(`${tipo}: apertura con incidencia conserva saldos y requiere revision`, async () => {
+    // Regla 2026-12-22: USD y EUR siempre deben cuadrar; no se aceptan como incidencia
+    await check(`${tipo}: USD descuadrado no se acepta como incidencia`, async () => {
       const result = await post('/apertura-caja/confirmar', { apertura_id: aid, incidencia_apertura: {
         motivo: 'Faltante de prueba', detalle: 'Datos ficticios: faltan 100 USD', monedas_afectadas: ['USD'],
       } });
+      assert.equal(result.status, 400, JSON.stringify(result));
+      assert.notEqual((await prisma.aperturaCaja.findUnique({ where: { id: aid } })).estado, 'ABIERTA');
+    });
+    await check(`${tipo}: aprobacion del administrador abre la caja y conserva saldos`, async () => {
+      assert.equal((await prisma.aperturaCaja.findUnique({ where: { id: aid } })).estado, 'CON_DIFERENCIA');
+      const result = await post(`/apertura-caja/${aid}/aprobar`, { observaciones: 'Videollamada de prueba' }, undefined, aperturaAdminToken);
       ok(result);
-      assert.equal(result.body.apertura_abierta_con_incidencia, true);
       const opened = await prisma.aperturaCaja.findUnique({ where: { id: aid } });
-      assert.equal(opened.estado, 'ABIERTA'); assert.equal(opened.requiere_aprobacion, true);
+      assert.equal(opened.estado, 'ABIERTA'); assert.equal(opened.requiere_aprobacion, false); assert.ok(opened.aprobado_por);
       assert.equal(Number((await prisma.saldo.findFirst({ where: { punto_atencion_id: p.id, moneda_id: usd.id } })).cantidad), 1000);
     });
     await check(`${tipo}: aprobar una incidencia registrada conserva la habilitacion de efectivo`, async () => {

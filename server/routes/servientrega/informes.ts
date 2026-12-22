@@ -7,6 +7,7 @@ import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import { Prisma, ServicioExterno } from "@prisma/client";
 import { gyeDayRangeUtcFromDateOnly } from "../../utils/timezone.js";
+import { obtenerControlGuias } from "../../services/servientregaControlService.js";
 
 const router = express.Router();
 const dbService = new ServientregaDBService();
@@ -1363,6 +1364,53 @@ router.get(
         error: "Error interno del servidor",
         message: error instanceof Error ? error.message : "Error desconocido",
       });
+    }
+  }
+);
+
+/* ==============================================================
+   GET /api/servientrega/informes/control-guias
+   Control completo por guía: datos de la guía, movimientos del
+   crédito Servientrega y de la caja del punto, y toda la
+   información de la anulación (quién, cuándo, por qué, cuánto).
+   Query: desde, hasta (YYYY-MM-DD, hora Ecuador), punto_id,
+          estado (ACTIVA|ANULADA|PENDIENTE_ANULACION), numero_guia,
+          solo_problemas=true
+============================================================== */
+router.get(
+  "/informes/control-guias",
+  authenticateToken,
+  requireRole(["ADMIN", "SUPER_USUARIO", "ADMINISTRATIVO"]),
+  async (req: express.Request, res: express.Response) => {
+    try {
+      const { desde, hasta, punto_id, estado, numero_guia, solo_problemas } = req.query as Record<string, string | undefined>;
+      const fechaRe = /^\d{4}-\d{2}-\d{2}$/;
+      const guia = numero_guia?.trim();
+      let inicio: Date | undefined;
+      let fin: Date | undefined;
+      if (!guia) {
+        if (!desde || !hasta || !fechaRe.test(desde) || !fechaRe.test(hasta)) {
+          return res.status(400).json({ success: false, error: "Indica desde y hasta (YYYY-MM-DD) o un número de guía" });
+        }
+        inicio = gyeDayRangeUtcFromDateOnly(desde).gte;
+        fin = gyeDayRangeUtcFromDateOnly(hasta).lt;
+        if (fin <= inicio) return res.status(400).json({ success: false, error: "La fecha final es anterior a la inicial" });
+        if (fin.getTime() - inicio.getTime() > 62 * 24 * 3600 * 1000) {
+          return res.status(400).json({ success: false, error: "El rango máximo es de 2 meses" });
+        }
+      }
+      const data = await obtenerControlGuias(prisma, {
+        inicio,
+        fin,
+        numero_guia: guia || undefined,
+        punto_id: punto_id || undefined,
+        estado: estado || undefined,
+        solo_problemas: solo_problemas === "true",
+      });
+      return res.json({ success: true, ...data });
+    } catch (error) {
+      console.error("❌ Error en control de guías Servientrega:", error);
+      return res.status(500).json({ success: false, error: "Error al generar el control de guías" });
     }
   }
 );
