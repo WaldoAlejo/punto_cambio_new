@@ -340,10 +340,17 @@ export default function ServiciosExternosForm({
       setShowConfirmDialog(false);
       setFormDataToSubmit(null);
     } catch (e: unknown) {
+      // Preferir el mensaje del backend (ej. apertura de caja pendiente)
+      // sobre el genérico de axios "Request failed with status code 4xx".
+      const friendly = (e as { friendlyMessage?: unknown })?.friendlyMessage;
       toast({
-        title: "Error",
+        title: "No se registró el movimiento",
         description:
-          e instanceof Error ? e.message : "Error al registrar movimiento",
+          typeof friendly === "string" && friendly
+            ? friendly
+            : e instanceof Error
+            ? e.message
+            : "Error al registrar movimiento",
         variant: "destructive",
       });
     }

@@ -1,4 +1,5 @@
 import * as React from "react"
+import { toast as sonnerToast } from "sonner"
 
 import type {
   ToastActionElement,
@@ -135,12 +136,22 @@ type Toast = Omit<ToasterToast, "id">
 function toast({ ...props }: Toast) {
   const id = genId()
 
+  // App.tsx solo monta el <Toaster /> de sonner: sin este reenvío los avisos
+  // (incluidos los errores del servidor) nunca se veían en pantalla.
+  const show = props.variant === "destructive" ? sonnerToast.error : sonnerToast
+  const sonnerId = show(props.title ?? props.description ?? "", {
+    description: props.title ? props.description : undefined,
+  })
+
   const update = (props: ToasterToast) =>
     dispatch({
       type: "UPDATE_TOAST",
       toast: { ...props, id },
     })
-  const dismiss = () => dispatch({ type: "DISMISS_TOAST", toastId: id })
+  const dismiss = () => {
+    sonnerToast.dismiss(sonnerId)
+    dispatch({ type: "DISMISS_TOAST", toastId: id })
+  }
 
   dispatch({
     type: "ADD_TOAST",
