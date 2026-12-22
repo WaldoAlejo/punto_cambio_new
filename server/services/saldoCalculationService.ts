@@ -11,71 +11,28 @@ import prisma from "../lib/prisma.js";
 import { Prisma } from "@prisma/client";
 
 /**
- * Calcula el saldo de CAJA desde movimientos (igual que la UI).
- * Acepta un cliente de Prisma (global o transacción) para flexibilidad.
+ * Saldo de CAJA (efectivo) del punto para una moneda.
+ *
+ * Fuente: Saldo.cantidad, que es el saldo que cada operación actualiza y el que
+ * se verifica con el conteo físico de la apertura. Antes se recalculaba como
+ * SaldoInicial.cantidad_inicial + movimientos posteriores a fecha_asignacion,
+ * pero cantidad_inicial ACUMULA asignaciones (no es una foto del saldo): al
+ * asignar saldo a un punto que ya tenía efectivo, se perdía ese efectivo y el
+ * cálculo podía quedar negativo (AMAZONAS 3, 2026-12-22: -448 vs 410,05 reales).
+ *
+ * Bloquea la fila (FOR UPDATE) para serializar operaciones concurrentes cuando
+ * se llama dentro de una transacción. El nombre se mantiene por compatibilidad.
  */
 export async function calcularSaldoCajaDesdeMovimientos(
   puntoAtencionId: string,
   monedaId: string,
   tx: Prisma.TransactionClient | typeof prisma = prisma
 ): Promise<number> {
-  // 1. Obtener saldo inicial más reciente
-  const saldoInicial = await tx.saldoInicial.findFirst({
-    where: {
-      punto_atencion_id: puntoAtencionId,
-      moneda_id: monedaId,
-      activo: true,
-    },
-    orderBy: { fecha_asignacion: "desc" },
-  });
-
-  let saldoCalculado = saldoInicial ? Number(saldoInicial.cantidad_inicial) : 0;
-  const fechaCorte = saldoInicial?.fecha_asignacion ?? null;
-
-  // 2. Obtener movimientos (excluyendo bancarios)
-  const movimientos = await tx.movimientoSaldo.findMany({
-    where: {
-      punto_atencion_id: puntoAtencionId,
-      moneda_id: monedaId,
-      ...(fechaCorte ? { created_at: { gte: fechaCorte } } : {}),
-    },
-    select: { monto: true, tipo_movimiento: true, descripcion: true },
-    orderBy: { fecha: "asc" },
-  });
-
-  // 3. Filtrar movimientos bancarios y calcular saldo
-  for (const mov of movimientos) {
-    const desc = (mov.descripcion ?? "").toLowerCase();
-    
-    // Si el movimiento está marcado como "(CAJA)", SIEMPRE afecta caja
-    if (desc.includes("(caja)")) {
-      const monto = Number(mov.monto);
-      if (!isNaN(monto) && isFinite(monto)) {
-        saldoCalculado += monto;
-      }
-      continue;
-    }
-    
-    // Excluir cuando 'banco'/'bancos' aparece como palabra completa
-    const hasBancoWord = /\bbancos?\b/i.test(desc);
-    if (hasBancoWord) continue;
-
-    // Aplicar monto según tipo
-    const tipo = (mov.tipo_movimiento || "").toUpperCase();
-    const monto = Number(mov.monto);
-    
-    if (isNaN(monto) || !isFinite(monto)) continue;
-    
-    if (tipo === "SALDO_INICIAL") continue; // Ya está incluido
-    
-    // NOTA: El monto en BD YA tiene el signo correcto gracias a calcularMontoConSigno
-    // en movimientoSaldoService.ts. No se debe re-normalizar aquí.
-    // EGRESO → monto negativo, INGRESO → monto positivo.
-    // Simplemente sumamos el monto tal cual está en la BD.
-    saldoCalculado += monto;
-  }
-
-  return saldoCalculado;
+  const rows = await tx.$queryRaw<Array<{ cantidad: Prisma.Decimal | null }>>`
+    SELECT cantidad FROM "Saldo"
+    WHERE punto_atencion_id = ${puntoAtencionId} AND moneda_id = ${monedaId}
+    FOR UPDATE`;
+  return Number(rows[0]?.cantidad ?? 0);
 }
 
 /**
