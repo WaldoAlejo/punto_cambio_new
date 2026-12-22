@@ -277,6 +277,15 @@ const Dashboard = ({ user, selectedPoint, onLogout }: DashboardProps) => {
     void loadOpeningStatus();
   }, [loadOpeningStatus]);
 
+  /** Otros componentes (ej. cierre pendiente completado) piden recargar el estado */
+  useEffect(() => {
+    const handler = () => {
+      void loadOpeningStatus();
+    };
+    window.addEventListener("pc:refresh-opening", handler);
+    return () => window.removeEventListener("pc:refresh-opening", handler);
+  }, [loadOpeningStatus]);
+
   const navigationLockedByOpening = useMemo(() => {
     return Boolean(
       isOperador &&
@@ -285,29 +294,34 @@ const Dashboard = ({ user, selectedPoint, onLogout }: DashboardProps) => {
     );
   }, [isOperador, selectedPoint, openingStatus]);
 
+  // Con un día anterior sin cierre, lo obligatorio es ese cierre; si no, la apertura.
+  const vistaObligatoria = openingStatus?.cierre_pendiente ? "daily-close" : "apertura-caja";
+
   useEffect(() => {
-    if (navigationLockedByOpening && activeView !== "apertura-caja") {
-      setActiveView("apertura-caja");
+    if (navigationLockedByOpening && activeView !== vistaObligatoria) {
+      setActiveView(vistaObligatoria);
     }
-  }, [navigationLockedByOpening, activeView]);
+  }, [navigationLockedByOpening, activeView, vistaObligatoria]);
 
   const handleViewChange = useCallback(
     (view: string) => {
-      if (navigationLockedByOpening && view !== "apertura-caja") {
+      if (navigationLockedByOpening && view !== vistaObligatoria) {
         toast({
-          title: "Apertura obligatoria pendiente",
+          title: openingStatus?.cierre_pendiente
+            ? "Cierre de caja pendiente"
+            : "Apertura obligatoria pendiente",
           description:
             openingStatus?.error ||
             "Debes guardar USD y EUR en la apertura de caja antes de salir de esta pantalla.",
           variant: "destructive",
         });
-        setActiveView("apertura-caja");
+        setActiveView(vistaObligatoria);
         return;
       }
 
       setActiveView(view);
     },
-    [navigationLockedByOpening, openingStatus]
+    [navigationLockedByOpening, openingStatus, vistaObligatoria]
   );
   
   const handleNotificationClick = useCallback(() => {
@@ -743,7 +757,7 @@ const Dashboard = ({ user, selectedPoint, onLogout }: DashboardProps) => {
         onToggle={toggleSidebar}
         navigationLock={{
           enabled: navigationLockedByOpening,
-          allowedViews: ["apertura-caja"],
+          allowedViews: [vistaObligatoria],
           message:
             openingStatus?.error ||
             "Debes completar el conteo obligatorio y confirmar la apertura antes de operar.",

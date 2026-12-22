@@ -9,11 +9,39 @@ import {
   nowEcuador,
 } from "../utils/timezone.js";
 import cierreService from "../services/cierreService.js";
+import { mensajeCierrePendiente, obtenerCierrePendiente } from "../utils/cierrePendiente.js";
 import { saldoReconciliationService } from "../services/saldoReconciliationService.js";
 
 const router = express.Router();
 
 type RolUsuario = "ADMIN" | "SUPER_USUARIO" | "OPERADOR" | string;
+
+/**
+ * GET /api/contabilidad-diaria/cierre-pendiente/:pointId
+ * Día anterior que quedó sin cierre de caja en el punto (o null).
+ * Debe ir antes de "/:pointId/:fecha" para no ser capturada por esa ruta.
+ */
+router.get("/cierre-pendiente/:pointId", authenticateToken, requireRole(["OPERADOR", "ADMIN", "SUPER_USUARIO", "ADMINISTRATIVO"]), async (req, res) => {
+  try {
+    const { pointId } = req.params;
+    const usuario = req.user as { rol?: string; punto_atencion_id?: string | null } | undefined;
+    const esAdmin = ["ADMIN", "SUPER_USUARIO", "ADMINISTRATIVO"].includes(usuario?.rol || "");
+    if (!esAdmin && usuario?.punto_atencion_id !== pointId) {
+      return res.status(403).json({ success: false, error: "No autorizado para este punto de atención" });
+    }
+    const pendiente = await obtenerCierrePendiente(pointId);
+    return res.json({
+      success: true,
+      fecha_pendiente: pendiente?.fecha ?? null,
+      mensaje: pendiente ? mensajeCierrePendiente(pendiente.fecha) : null,
+    });
+  } catch (error) {
+    logger.error("Error consultando cierre pendiente", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+    return res.status(500).json({ success: false, error: "Error consultando cierre pendiente" });
+  }
+});
 
 /**
  * GET /api/contabilidad-diaria/:pointId/:fecha

@@ -1,4 +1,5 @@
 import { openingPointCurrencyIds } from "../utils/openingPointCurrencies.js";
+import { mensajeCierrePendiente, obtenerCierrePendiente } from "../utils/cierrePendiente.js";
 import { openingCurrencies, requiredOpeningCurrencies } from "../utils/stagedOpening.js";
 import { lockTransferBalance } from "../utils/transferBalance.js";
 import { OperationalConflict } from "../utils/operationalConflict.js";
@@ -71,6 +72,11 @@ type MonedaCatalogo = {
   denominaciones: unknown;
 };
 
+// USD y EUR se cuentan siempre: una incidencia nunca los cubre.
+const MONEDAS_SIN_INCIDENCIA = ["USD", "EUR"];
+const sinIncidenciaPermitida = (codigos: string[]) =>
+  codigos.filter((c) => MONEDAS_SIN_INCIDENCIA.includes(String(c).toUpperCase()));
+
 function normalizarIncidenciaApertura(
   incidencia: unknown,
   monedasAfectadasDefault: string[] = []
@@ -87,11 +93,12 @@ function normalizarIncidenciaApertura(
 
   const motivo = String(payload.motivo || "").trim();
   const detalle = String(payload.detalle || "").trim();
-  const monedas_afectadas = Array.isArray(payload.monedas_afectadas)
+  const monedas_afectadas = (Array.isArray(payload.monedas_afectadas)
     ? payload.monedas_afectadas
         .map((item) => String(item || "").toUpperCase())
         .filter(Boolean)
-    : monedasAfectadasDefault;
+    : monedasAfectadasDefault
+  ).filter((codigo) => !MONEDAS_SIN_INCIDENCIA.includes(codigo.toUpperCase()));
 
   if (!motivo || !detalle) {
     return null;
@@ -352,6 +359,25 @@ router.post(
         return res.status(404).json({
           success: false,
           error: "Jornada no encontrada",
+        });
+      }
+
+      // No se abre la caja de hoy si un día anterior quedó sin cierre.
+      // (Si la caja de esta jornada ya está abierta, no se interrumpe.)
+      const aperturaActual = await prisma.aperturaCaja.findUnique({
+        where: { jornada_id },
+        select: { estado: true },
+      });
+      const pendiente =
+        aperturaActual?.estado === EstadoApertura.ABIERTA
+          ? null
+          : await obtenerCierrePendiente(jornada.punto_atencion_id);
+      if (pendiente) {
+        return res.status(409).json({
+          success: false,
+          code: "CIERRE_PENDIENTE",
+          fecha_pendiente: pendiente.fecha,
+          error: mensajeCierrePendiente(pendiente.fecha),
         });
       }
 
@@ -755,8 +781,10 @@ router.post(
         diferencias,
         cuadrado,
         puede_abrir:
-          estadoObligatorias.descuadradas.length === 0 || Boolean(incidenciaApertura),
-        puede_abrir_con_incidencia: Boolean(incidenciaApertura),
+          estadoObligatorias.descuadradas.length === 0 ||
+          (Boolean(incidenciaApertura) && sinIncidenciaPermitida(estadoObligatorias.descuadradas).length === 0),
+        puede_abrir_con_incidencia:
+          Boolean(incidenciaApertura) && sinIncidenciaPermitida(estadoObligatorias.descuadradas).length === 0,
         tipo_arqueo: tipoArqueo,
         monedas_obligatorias: requiredOpeningCurrencies(apertura.saldo_esperado),
         monedas_obligatorias_guardadas: estadoObligatorias.guardadas,
@@ -764,7 +792,9 @@ router.post(
         monedas_obligatorias_descuadradas: estadoObligatorias.descuadradas,
         monedas_obligatorias_pendientes: estadoObligatorias.pendientes,
         message:
-          estadoObligatorias.descuadradas.length > 0 && incidenciaApertura
+          sinIncidenciaPermitida(estadoObligatorias.descuadradas).length > 0
+            ? `${sinIncidenciaPermitida(estadoObligatorias.descuadradas).join(" y ")} no cuadra. USD y EUR deben contarse y cuadrar siempre; si la diferencia es real, el administrador debe aprobar la apertura.`
+            : estadoObligatorias.descuadradas.length > 0 && incidenciaApertura
             ? `Incidencia registrada para ${estadoObligatorias.descuadradas.join(", ")}. Puedes confirmar la apertura y el administrador deberá revisarla.`
             : estadoObligatorias.descuadradas.length > 0
             ? `Las divisas obligatorias deben quedar cuadradas antes de confirmar la apertura. Descuadradas: ${estadoObligatorias.descuadradas.join(", ")}.`
@@ -830,6 +860,20 @@ router.post(
         return res.status(400).json({
           success: false,
           error: `No puedes confirmar la apertura sin guardar ${estadoObligatorias.pendientes_guardado.join(" y ")}.`,
+          code: "APERTURA_OBLIGATORIA_INCOMPLETA",
+          monedas_obligatorias: requiredOpeningCurrencies(apertura.saldo_esperado),
+          monedas_obligatorias_guardadas: estadoObligatorias.guardadas,
+          monedas_obligatorias_cuadradas: estadoObligatorias.cuadradas,
+          monedas_obligatorias_descuadradas: estadoObligatorias.descuadradas,
+          monedas_obligatorias_pendientes: estadoObligatorias.pendientes,
+        });
+      }
+
+      const criticasDescuadradas = sinIncidenciaPermitida(estadoObligatorias.descuadradas);
+      if (criticasDescuadradas.length > 0) {
+        return res.status(400).json({
+          success: false,
+          error: `${criticasDescuadradas.join(" y ")} no cuadra. USD y EUR deben contarse y cuadrar siempre (no se aceptan incidencias). Vuelve a contar o solicita la aprobación del administrador.`,
           code: "APERTURA_OBLIGATORIA_INCOMPLETA",
           monedas_obligatorias: requiredOpeningCurrencies(apertura.saldo_esperado),
           monedas_obligatorias_guardadas: estadoObligatorias.guardadas,
@@ -992,6 +1036,23 @@ router.post(
 router.get("/estado-actual", authenticateToken, requireRole(["OPERADOR", "ADMIN", "SUPER_USUARIO"]), async (req: Request, res: Response) => {
   try {
     const estado = await obtenerEstadoAperturaOperativa(req.user);
+
+    // Si la caja de hoy aún no opera y un día anterior quedó sin cierre, lo
+    // primero es ese cierre: el Dashboard lleva al operador a "Cierre diario".
+    const puntoId = req.user?.punto_atencion_id;
+    const pendiente =
+      !estado.puede_operar && req.user?.rol === "OPERADOR" && puntoId
+        ? await obtenerCierrePendiente(puntoId)
+        : null;
+    if (pendiente) {
+      return res.json({
+        success: true,
+        ...estado,
+        code: "CIERRE_PENDIENTE",
+        cierre_pendiente: pendiente.fecha,
+        error: mensajeCierrePendiente(pendiente.fecha),
+      });
+    }
 
     return res.json({
       success: true,

@@ -75,6 +75,8 @@ export interface AperturaEstadoActual {
   monedas_obligatorias_pendientes: string[];
   code: string;
   error?: string;
+  /** YYYY-MM-DD del día anterior que quedó sin cierre de caja, si existe. */
+  cierre_pendiente?: string | null;
   jornada: {
     id: string;
     estado: string;

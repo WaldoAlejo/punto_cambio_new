@@ -54,6 +54,25 @@ export const contabilidadDiariaService = {
     }
   },
 
+  // Día anterior que quedó sin cierre de caja en el punto (YYYY-MM-DD) o null
+  async getCierrePendiente(puntoId: string): Promise<string | null> {
+    const response = await fetch(
+      `${API_BASE_URL}/contabilidad-diaria/cierre-pendiente/${puntoId}`,
+      {
+        method: "GET",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${localStorage.getItem("authToken")}`,
+        },
+      }
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP error! status: ${response.status}`);
+    }
+    const data = await response.json();
+    return typeof data?.fecha_pendiente === "string" ? data.fecha_pendiente : null;
+  },
+
   // Verificar si existe cierre para una fecha
   async getCierreDiario(
     puntoId: string,

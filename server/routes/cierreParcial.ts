@@ -76,6 +76,21 @@ router.post("/parcial", authenticateToken, requireRole(["OPERADOR", "ADMIN", "SU
     }
 
     // Totales
+    // Saldo teórico = saldo REAL del sistema; nunca el valor del navegador.
+    for (const d of detalles) {
+      const saldo = await prisma.saldo.findUnique({
+        where: {
+          punto_atencion_id_moneda_id: {
+            punto_atencion_id: puntoAtencionId,
+            moneda_id: d.moneda_id,
+          },
+        },
+        select: { cantidad: true, bancos: true },
+      });
+      d.saldo_cierre = Number(saldo?.cantidad ?? 0);
+      d.bancos_teorico = Number(saldo?.bancos ?? 0);
+    }
+
     const totalIngresos = detalles.reduce(
       (s, d) => s + asNumber(d.ingresos_periodo),
       0

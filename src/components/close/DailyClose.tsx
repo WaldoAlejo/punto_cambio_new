@@ -617,12 +617,42 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
     return okFisico && okBancos;
   };
 
+  // Día que se cierra: un día anterior que quedó sin cierre tiene prioridad
+  // sobre hoy (la caja de hoy no se abre hasta cerrarlo).
+  const [fechaPendiente, setFechaPendiente] = useState<string | null>(null);
+  const [fechaCierreLista, setFechaCierreLista] = useState(false);
+  const fechaCierre = fechaPendiente ?? todayGyeDateOnly();
+
+  useEffect(() => {
+    if (!selectedPoint) return;
+    let vigente = true;
+    setFechaCierreLista(false);
+    contabilidadDiariaService
+      .getCierrePendiente(selectedPoint.id)
+      .then((fecha) => {
+        if (vigente) setFechaPendiente(fecha);
+      })
+      .catch(() => {
+        if (vigente) setFechaPendiente(null);
+      })
+      .finally(() => {
+        if (vigente) setFechaCierreLista(true);
+      });
+    return () => {
+      vigente = false;
+    };
+  }, [selectedPoint]);
+
+  const fechaPendienteTexto = fechaPendiente
+    ? fechaPendiente.split("-").reverse().join("/")
+    : null;
+
   // Validar cierres requeridos
   const validarCierresRequeridos = useCallback(async () => {
     if (!selectedPoint) return;
 
     try {
-      const fechaHoy = todayGyeDateOnly(); // YYYY-MM-DD (GYE)
+      const fechaHoy = fechaCierre; // YYYY-MM-DD (GYE): pendiente u hoy
       const validacion =
         await contabilidadDiariaService.validarCierresRequeridos(
           selectedPoint.id,
@@ -637,14 +667,14 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
     } catch (error) {
       console.error("Error validando cierres:", error);
     }
-  }, [selectedPoint]);
+  }, [selectedPoint, fechaCierre]);
 
   // Cargar validación de cierres cuando cambie el punto seleccionado
   useEffect(() => {
-    if (selectedPoint) {
+    if (selectedPoint && fechaCierreLista) {
       validarCierresRequeridos();
     }
-  }, [selectedPoint, validarCierresRequeridos]);
+  }, [selectedPoint, fechaCierreLista, validarCierresRequeridos]);
 
   // Obtener datos de cuadre automático (reusable + retry)
   const fetchCuadreData = useCallback(async () => {
@@ -653,7 +683,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
       setFetchError(null);
       console.log("[DailyClose] Iniciando fetchCuadreData...");
 
-      const fechaHoy = todayGyeDateOnly();
+      const fechaHoy = fechaCierre;
       console.log("[DailyClose] Solicitando cuadre con fecha y punto:", {
         fecha: fechaHoy,
         pointId: selectedPoint?.id,
@@ -713,7 +743,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
       // Fallback: si el backend de cuadre falla, intentar detectar "sin movimientos"
       try {
         if (selectedPoint) {
-          const fechaHoy = todayGyeDateOnly();
+          const fechaHoy = fechaCierre;
           const valid = await contabilidadDiariaService.validarCierresRequeridos(
             selectedPoint.id,
             fechaHoy
@@ -742,19 +772,19 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
       console.log("[DailyClose] fetchCuadreData finalizado");
       setLoading(false);
     }
-  }, [selectedPoint]);
+  }, [selectedPoint, fechaCierre]);
 
   useEffect(() => {
-    if (selectedPoint) {
+    if (selectedPoint && fechaCierreLista) {
       fetchCuadreData();
       setTodayClose(null);
     }
-  }, [selectedPoint, fetchCuadreData]);
+  }, [selectedPoint, fechaCierreLista, fetchCuadreData]);
 
   // Construir y mostrar tarjeta de "Cierre Completado" a partir del cuadre/totales
   const fetchTodayClose = useCallback(async () => {
     try {
-      const fechaHoy = todayGyeDateOnly();
+      const fechaHoy = fechaCierre;
       const resp = await cuatreCajaService.getCuadre({
         fecha: fechaHoy,
         pointId: selectedPoint?.id,
@@ -785,7 +815,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
       console.warn("No se pudo obtener cierre de hoy:", e);
       setTodayClose(null);
     }
-  }, [selectedPoint?.id, user.id]);
+  }, [selectedPoint?.id, user.id, fechaCierre]);
 
   // Si ya existe un cierre para hoy, mostrar tarjeta de "Cierre Completado"
   useEffect(() => {
@@ -794,8 +824,9 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
         console.log("[DailyClose] No hay punto seleccionado");
         return;
       }
+      if (!fechaCierreLista) return;
       try {
-        const fechaHoy = todayGyeDateOnly();
+        const fechaHoy = fechaCierre;
         console.log(`[DailyClose] Verificando cierre existente para punto ${selectedPoint.id}, fecha ${fechaHoy}`);
         const res = await contabilidadDiariaService.getCierreDiario(
           selectedPoint.id,
@@ -817,7 +848,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
     };
 
     checkTodayClose();
-  }, [selectedPoint, fetchTodayClose]);
+  }, [selectedPoint, fetchTodayClose, fechaCierreLista, fechaCierre]);
 
   const performDailyClose = async () => {
     setClosing(true);
@@ -864,18 +895,27 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
           return diff > tol || diffBanks > tol;
         });
         if (invalidBalances.length > 0) {
-          const msg = `Los siguientes saldos no cuadran con los movimientos del día:\n\n${invalidBalances
-            .map((d) => {
-              const { total } = calculateBreakdownTotals(d.moneda_id);
-              const banks = parseFloat(userAdjustments[d.moneda_id]?.banks || "0");
-              const banksExpected = Number(d.bancos_teorico ?? 0);
-              const tolerance = (d.codigo === "USD" ? 1.0 : 0.01).toFixed(2);
-              return `${d.codigo}: Físico esperado ${d.saldo_cierre.toFixed(2)}, físico ingresado ${total.toFixed(2)}; Bancos esperado ${banksExpected.toFixed(2)}, bancos ingresado ${banks.toFixed(2)} (tolerancia ±${tolerance})`;
-            })
-            .join("\n")}\n\n⚠️ Revise el Resumen de Cierre para ver el listado de transacciones del día (cambios y servicios externos) y validar qué ocurrió.`;
-          toast({ title: "No cuadra", description: msg, variant: "destructive" });
-          setClosing(false);
-          return;
+          // Se permite cerrar con diferencia (queda registrada como ajuste y
+          // visible para el administrador), pero cada divisa descuadrada
+          // necesita una justificación escrita.
+          const sinJustificar = invalidBalances.filter(
+            (d) => (userAdjustments[d.moneda_id]?.note || "").trim().length < 5
+          );
+          if (sinJustificar.length > 0) {
+            const msg = `No cuadra: ${sinJustificar
+              .map((d) => {
+                const { total } = calculateBreakdownTotals(d.moneda_id);
+                return `${d.codigo} (esperado ${d.saldo_cierre.toFixed(2)}, contado ${total.toFixed(2)})`;
+              })
+              .join(", ")}. Vuelve a contar; si la diferencia es real, escribe en "Observaciones" de cada divisa qué pasó para poder cerrar. La diferencia quedará registrada para revisión del administrador.`;
+            toast({ title: "No cuadra: justifica la diferencia", description: msg, variant: "destructive" });
+            setClosing(false);
+            return;
+          }
+          toast({
+            title: "Cierre con diferencia",
+            description: `Se registrará la diferencia en ${invalidBalances.map((d) => d.codigo).join(", ")} para revisión del administrador.`,
+          });
         }
       }
 
@@ -916,7 +956,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
 
       // 3. Ejecutar cierre
       const token = localStorage.getItem("authToken");
-      const fechaHoy = todayGyeDateOnly();
+      const fechaHoy = fechaCierre;
       const apiUrl = import.meta.env.VITE_API_URL || "/api";
       const endpoint = `${apiUrl}/contabilidad-diaria/${selectedPoint.id}/${fechaHoy}/cerrar`;
 
@@ -959,6 +999,17 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
         setJornadaFinalizada(true);
         setHasActiveJornada(false);
       }
+      if (fechaPendiente) {
+        // Se cerró un día anterior: el operador sigue hoy y debe abrir la caja.
+        toast({
+          title: "Cierre pendiente completado",
+          description: `Se cerró la caja del ${fechaPendienteTexto}. Ahora realiza la apertura de caja de hoy.`,
+        });
+        setFechaPendiente(null);
+        window.dispatchEvent(new Event("pc:refresh-opening"));
+        window.dispatchEvent(new CustomEvent("pc:navigate", { detail: { view: "apertura-caja" } }));
+        return;
+      }
       // Requerimiento: tras cerrar, cerrar sesión y salir a Login
       // Evita llamadas posteriores (como GET /cuadre-caja?fecha) en esta vista
       handleLogout();
@@ -979,7 +1030,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
 
     setLoadingResumen(true);
     try {
-      const fechaHoy = todayGyeDateOnly();
+      const fechaHoy = fechaCierre;
       const resultado = await contabilidadDiariaService.getResumenCierre(
         selectedPoint.id,
         fechaHoy
@@ -1514,6 +1565,15 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
 
   return (
     <div className="space-y-6">
+      {fechaPendienteTexto && (
+        <Alert variant="destructive">
+          <AlertTitle>Cierre pendiente del {fechaPendienteTexto}</AlertTitle>
+          <AlertDescription>
+            Ese día quedó sin cierre de caja. Cuenta el efectivo actual y realiza
+            este cierre; después podrás abrir la caja de hoy.
+          </AlertDescription>
+        </Alert>
+      )}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Banknote className="h-6 w-6 text-blue-600" />
@@ -2056,7 +2116,7 @@ const DailyClose = ({ user, selectedPoint }: DailyCloseProps) => {
                             {/* Observaciones */}
                             <div className="mt-4 space-y-2">
                               <Label className="text-sm font-medium">
-                                📝 Observaciones (opcional)
+                                📝 Observaciones (obligatorio si no cuadra)
                               </Label>
                               <Textarea
                                 rows={2}

@@ -12,7 +12,12 @@ import {
   TipoMovimiento as MovimientoTipoMovimiento,
   TipoReferencia as MovimientoTipoReferencia,
 } from "./movimientoSaldoService.js";
-import { gyeDayRangeUtcFromDate, nowEcuador } from "../utils/timezone.js";
+import {
+  gyeDayRangeUtcFromDate,
+  gyeDayRangeUtcFromDateOnly,
+  nowEcuador,
+  todayGyeDateOnly,
+} from "../utils/timezone.js";
 import { saldoReconciliationService } from "./saldoReconciliationService.js";
 
 const denominationBreakdownSchema = z.array(z.object({
@@ -452,7 +457,33 @@ class CierreService {
           const fechaDate = new Date(
             `${fecha.toISOString().split("T")[0]}T00:00:00.000Z`
           );
-          const { gte: fechaInicio } = gyeDayRangeUtcFromDate(fecha);
+          // Rango EXACTO del día que se cierra (zona Guayaquil). Antes se usaba
+          // "fecha >= inicio" sin límite: podía cerrar el cuadre de otro día.
+          const fechaStr = fecha.toISOString().slice(0, 10);
+          const { gte: diaInicio, lt: diaFin } = gyeDayRangeUtcFromDateOnly(fechaStr);
+          const esCierreDeHoy = fechaStr === todayGyeDateOnly();
+
+          // 2.0. Saldo teórico = saldo REAL del sistema, calculado aquí (fila
+          // bloqueada). Nunca se usa el valor enviado por el navegador: si se
+          // aceptara, un faltante podría ocultarse enviando "esperado = contado".
+          const round2 = (n: number) => Math.round(n * 100) / 100;
+          for (const d of detalles) {
+            const filas = await tx.$queryRaw<Array<{ cantidad: unknown; bancos: unknown }>>`
+              SELECT cantidad, bancos FROM "Saldo"
+              WHERE punto_atencion_id = ${punto_atencion_id} AND moneda_id = ${d.moneda_id}
+              FOR UPDATE`;
+            const teorico = round2(Number(filas[0]?.cantidad ?? 0));
+            const bancosTeorico = round2(Number(filas[0]?.bancos ?? 0));
+            const conteo = Number(d.conteo_fisico ?? 0);
+            d.saldo_cierre_teorico = teorico;
+            (d as { saldo_cierre?: number }).saldo_cierre = teorico;
+            d.bancos_teorico = bancosTeorico;
+            d.diferencia = round2(conteo - teorico);
+            d.diferencia_bancos =
+              d.conteo_bancos === null || d.conteo_bancos === undefined
+                ? 0
+                : round2(Number(d.conteo_bancos) - bancosTeorico);
+          }
 
           // 2.1. Crear o actualizar CuadreCaja
           logger.info("📦 Buscando cuadre existente...");
@@ -460,9 +491,10 @@ class CierreService {
           const cuadreExistente = await tx.cuadreCaja.findFirst({
             where: {
               punto_atencion_id,
-              fecha: { gte: new Date(fechaInicio) },
+              fecha: { gte: diaInicio, lt: diaFin },
               estado: { in: ["ABIERTO", "PARCIAL"] },
             },
+            orderBy: { fecha: "desc" },
           });
 
         const totalIngresos = detalles.reduce(
@@ -501,7 +533,7 @@ class CierreService {
             data: {
               punto_atencion_id,
               usuario_id,
-              fecha: new Date(fechaInicio),
+              fecha: diaInicio,
               estado: "CERRADO",
               fecha_cierre: new Date(), // UTC - la UI muestra en zona horaria local
               observaciones: observaciones || null,
@@ -619,55 +651,61 @@ class CierreService {
 
         logger.info("✅ Cierre diario creado/actualizado", { cierre_id: cierreDiario.id });
 
-        // 2.4. Finalizar jornada activa si existe
-        logger.info("🔍 Buscando jornada activa...");
-        const jornadaActiva = await tx.jornada.findFirst({
+        // 2.4. Finalizar jornadas
+        // - Cierre de HOY: la jornada del usuario que cierra y cualquier jornada
+        //   de días anteriores que haya quedado abierta en el punto.
+        // - Cierre de un día PENDIENTE: las jornadas de ese día o anteriores; la
+        //   jornada de hoy del operador sigue activa (todavía debe abrir caja).
+        const jornadasAbiertas = await tx.jornada.findMany({
           where: {
-            usuario_id,
             punto_atencion_id,
             fecha_salida: null,
             estado: { in: ["ACTIVO", "ALMUERZO"] },
+            ...(esCierreDeHoy
+              ? { OR: [{ usuario_id }, { fecha_inicio: { lt: diaInicio } }] }
+              : { fecha_inicio: { lt: diaFin } }),
           },
-          orderBy: { fecha_inicio: "desc" },
+          select: { id: true, usuario_id: true },
         });
 
-        let jornadaFinalizada = false;
-        if (jornadaActiva) {
+        for (const j of jornadasAbiertas) {
           await tx.jornada.update({
-            where: { id: jornadaActiva.id },
+            where: { id: j.id },
             data: {
               fecha_salida: new Date(), // UTC - la UI muestra en zona horaria local
               estado: "COMPLETADO",
               observaciones:
-                "Jornada finalizada automáticamente al completar cierre diario",
+                j.usuario_id === usuario_id && esCierreDeHoy
+                  ? "Jornada finalizada automáticamente al completar cierre diario"
+                  : `Jornada sin cierre finalizada por el cierre de caja del ${fechaStr}`,
             },
           });
-          jornadaFinalizada = true;
-
-          logger.info("✅ Jornada finalizada automáticamente", {
-            jornada_id: jornadaActiva.id,
-            usuario_id,
-            punto_atencion_id,
-          });
         }
-
-        let puntoLiberado = false;
-        const usuarioActual = await tx.usuario.findUnique({
-          where: { id: usuario_id },
-          select: { punto_atencion_id: true },
+        const jornadaFinalizada = jornadasAbiertas.some(
+          (j) => j.usuario_id === usuario_id && esCierreDeHoy
+        );
+        logger.info("✅ Jornadas finalizadas por el cierre", {
+          punto_atencion_id,
+          fecha: fechaStr,
+          jornadas: jornadasAbiertas.map((j) => j.id),
         });
 
-        if (usuarioActual?.punto_atencion_id === punto_atencion_id) {
-          await tx.usuario.update({
-            where: { id: usuario_id },
+        // Liberar el punto de los usuarios cuyas jornadas se cerraron. El
+        // operador que cierra un día pendiente conserva el punto (sigue hoy).
+        let puntoLiberado = false;
+        const usuariosALiberar = [
+          ...new Set(
+            jornadasAbiertas
+              .map((j) => j.usuario_id)
+              .filter((id) => esCierreDeHoy || id !== usuario_id)
+          ),
+        ];
+        if (usuariosALiberar.length > 0) {
+          await tx.usuario.updateMany({
+            where: { id: { in: usuariosALiberar }, punto_atencion_id },
             data: { punto_atencion_id: null },
           });
-          puntoLiberado = true;
-
-          logger.info("✅ Punto liberado automáticamente tras cierre", {
-            usuario_id,
-            punto_atencion_id,
-          });
+          puntoLiberado = usuariosALiberar.includes(usuario_id);
         }
 
         // 2.5. Actualizar saldos en tabla Saldo con CONTEO FÍSICO
