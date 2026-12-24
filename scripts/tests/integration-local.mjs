@@ -280,6 +280,18 @@ try {
     ok(await post('/exchanges', exchange, key));
     assert.equal(await prisma.cambioDivisa.count(), 1);
   });
+  // Regla 2026-12-24: lo entregado en USD solo puede redondear hacia abajo hasta 0,99
+  await check('Entrega USD fuera del margen de redondeo se rechaza sin escrituras', async () => {
+    const antes = { cambios: await prisma.cambioDivisa.count(), movs: await prisma.movimientoSaldo.count() };
+    for (const [entregado, caso] of [[1, 'mucho menos'], [109, 'falta 1,00'], [110.5, 'de más']]) {
+      const r = await post('/exchanges', { ...exchange, divisas_recibidas_billetes: entregado, divisas_recibidas_monedas: 0,
+        divisas_recibidas_total: entregado }, randomUUID());
+      assert.equal(r.status, 400, `${caso}: ${JSON.stringify(r)}`);
+      assert.equal(r.body.code, 'ENTREGA_NO_COINCIDE', caso);
+    }
+    assert.equal(await prisma.cambioDivisa.count(), antes.cambios);
+    assert.equal(await prisma.movimientoSaldo.count(), antes.movs);
+  });
   await check('Reporte actualiza bancos teoricos sin pisar el conteo guardado', async () => {
     const getReport = async () => {
       const res = await fetch(base + '/cuadre-caja', { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });

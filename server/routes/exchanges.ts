@@ -39,6 +39,9 @@ import { convertirPorComportamiento } from "../services/exchange/exchangeCalcula
 
 const router = express.Router();
 
+/** Máximo que lo entregado en USD puede quedar por debajo del monto calculado (redondeo). */
+const MAX_REDONDEO_ENTREGA_CENTS = 99;
+
 /* ========================= Helpers numéricos / guardas ========================= */
 
 type JsonRecord = Record<string, unknown>;
@@ -642,6 +645,25 @@ router.post(
       // the amount posted to its balance (including legacy UI totals in USD).
       if (!isUSDByCode(monedaDestino.codigo)) {
         divisas_recibidas_total_final = round2(monto_destino_final);
+      } else {
+        // Decisión 2026-12-24: lo entregado en USD solo puede redondear hacia abajo
+        // hasta 0,99 respecto al monto calculado (ej. 54,05 → 54,00). Evita
+        // registros como entregar 1,00 cuando el cálculo era 21,00.
+        const calculadoCents = Math.round(monto_destino_final * 100);
+        const entregadoCents = Math.round(divisas_recibidas_total_final * 100);
+        const faltaCents = calculadoCents - entregadoCents;
+        if (faltaCents < 0 || faltaCents > MAX_REDONDEO_ENTREGA_CENTS) {
+          res.status(400).json({
+            success: false,
+            code: "ENTREGA_NO_COINCIDE",
+            error:
+              faltaCents < 0
+                ? `Se registra una entrega de $${(entregadoCents / 100).toFixed(2)}, mayor al monto calculado de $${(calculadoCents / 100).toFixed(2)}. Revisa el desglose de billetes y monedas.`
+                : `Se registra una entrega de $${(entregadoCents / 100).toFixed(2)} y el monto calculado es $${(calculadoCents / 100).toFixed(2)}. Solo se permite redondear hacia abajo hasta $0,99. Revisa el desglose de billetes y monedas.`,
+            details: { monto_calculado: calculadoCents / 100, monto_entregado: entregadoCents / 100 },
+          });
+          return;
+        }
       }
       {
         if (metodo_entrega === "efectivo") {
