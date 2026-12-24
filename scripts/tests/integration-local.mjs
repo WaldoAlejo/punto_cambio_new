@@ -237,8 +237,20 @@ try {
     assert.equal(result.body.code, 'CIERRE_PENDIENTE');
     assert.equal(await prisma.aperturaCaja.count({ where: { jornada_id: jornada.id } }), 0);
   });
-  // La jornada colgada del escenario de login no es parte del flujo de apertura
-  await prisma.jornada.updateMany({ where: { punto_atencion_id: point.id, fecha_inicio: { lt: dayStart }, estado: { in: ['ACTIVO', 'ALMUERZO'] } }, data: { estado: 'CANCELADO' } });
+  // Un cierre hecho después de que empezó la jornada colgada ya contó el efectivo:
+  // no hay cierre pendiente y la jornada vieja se finaliza (caso AMAZONAS 3, 22-23/12/2026)
+  await check('Cierre posterior cubre la jornada colgada y no bloquea la apertura', async () => {
+    const previo = await prisma.cuadreCaja.create({ data: { usuario_id: user.id, punto_atencion_id: point.id, estado: 'CERRADO',
+      fecha: new Date(dayStart.getTime() - 86400000), fecha_cierre: new Date(dayStart.getTime() - 60000) } });
+    try {
+    const result = await fetch(base + `/contabilidad-diaria/cierre-pendiente/${point.id}`, {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).fecha_pendiente, null);
+    const colgadas = await prisma.jornada.count({ where: { punto_atencion_id: point.id, fecha_inicio: { lt: dayStart }, estado: { in: ['ACTIVO', 'ALMUERZO'] } } });
+    assert.equal(colgadas, 0);
+    } finally { await prisma.cuadreCaja.delete({ where: { id: previo.id } }); }
+  });
   let apertura;
   await check('Iniciar apertura', async () => {
     const result = await post('/apertura-caja/iniciar', { jornada_id: jornada.id });

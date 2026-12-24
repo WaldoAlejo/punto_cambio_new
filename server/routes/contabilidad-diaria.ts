@@ -10,6 +10,7 @@ import {
 } from "../utils/timezone.js";
 import cierreService from "../services/cierreService.js";
 import { mensajeCierrePendiente, obtenerCierrePendiente } from "../utils/cierrePendiente.js";
+import { obtenerEstadoAperturaOperativa } from "../utils/aperturaCajaRequirements.js";
 import { saldoReconciliationService } from "../services/saldoReconciliationService.js";
 
 const router = express.Router();
@@ -28,6 +29,15 @@ router.get("/cierre-pendiente/:pointId", authenticateToken, requireRole(["OPERAD
     const esAdmin = ["ADMIN", "SUPER_USUARIO", "ADMINISTRATIVO"].includes(usuario?.rol || "");
     if (!esAdmin && usuario?.punto_atencion_id !== pointId) {
       return res.status(403).json({ success: false, error: "No autorizado para este punto de atención" });
+    }
+    // Un operador que ya abrió la caja de hoy cierra hoy: ese cierre cuenta el
+    // efectivo y finaliza las jornadas viejas. El cierre de un día anterior solo
+    // se exige a quien todavía no puede abrir.
+    if (!esAdmin) {
+      const estado = await obtenerEstadoAperturaOperativa(req.user);
+      if (estado.puede_operar) {
+        return res.json({ success: true, fecha_pendiente: null, mensaje: null });
+      }
     }
     const pendiente = await obtenerCierrePendiente(pointId);
     return res.json({
